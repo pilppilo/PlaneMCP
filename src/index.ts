@@ -1,6 +1,11 @@
 import { Container, getContainer } from "@cloudflare/containers";
 import { accessTokenSubject, handleOAuthRequest, isOAuthPath, wwwAuthenticate, GEMINI_MCP_PATH, type OAuthConfig, type OAuthStore } from "./oauth";
 
+export { ContainerProxy } from "@cloudflare/containers";
+
+const SELF_HOSTED_PLANE_ORIGIN = "https://plane.nuttydev.space";
+const CONTAINER_PLANE_ORIGIN = "http://plane-api.invalid";
+
 export interface Env {
   PLANE_MCP: DurableObjectNamespace<PlaneMcpContainer>;
   PUBLIC_BASE_URL: string;
@@ -11,6 +16,10 @@ export interface Env {
   OWNER_APPROVAL_SECRET?: string;
   PLANE_API_KEY?: string;
   PLANE_WORKSPACE_SLUG?: string;
+  SELF_HOSTED_PLANE_API_KEY?: string;
+  SELF_HOSTED_PLANE_WORKSPACE_SLUG?: string;
+  CF_ACCESS_CLIENT_ID?: string;
+  CF_ACCESS_CLIENT_SECRET?: string;
   // Secrets (wrangler secret put)
   REDIS_URL?: string;
   PLANE_OAUTH_PROVIDER_CLIENT_ID?: string;
@@ -19,8 +28,41 @@ export interface Env {
 
 const VALID_SCOPES = new Set(["read", "write"]);
 
+function usesSelfHostedPlane(env: Env) {
+  return env.PLANE_BASE_URL === SELF_HOSTED_PLANE_ORIGIN;
+}
+
 function oauthConfigured(env: Env) {
-  return Boolean(env.PLANE_OAUTH_PROVIDER_CLIENT_ID && env.PLANE_OAUTH_PROVIDER_CLIENT_SECRET);
+  return !usesSelfHostedPlane(env) &&
+    Boolean(env.PLANE_OAUTH_PROVIDER_CLIENT_ID && env.PLANE_OAUTH_PROVIDER_CLIENT_SECRET);
+}
+
+function fetchSelfHostedPlane(request: Request, env: Env): Promise<Response> | Response {
+  const source = new URL(request.url);
+  if (
+    !usesSelfHostedPlane(env) ||
+    source.origin !== CONTAINER_PLANE_ORIGIN ||
+    !source.pathname.startsWith("/api/v1/")
+  ) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!env.CF_ACCESS_CLIENT_ID || !env.CF_ACCESS_CLIENT_SECRET) {
+    return new Response("Plane Access service token is not configured", { status: 503 });
+  }
+  const target = new URL(SELF_HOSTED_PLANE_ORIGIN);
+  target.pathname = source.pathname;
+  target.search = source.search;
+  const headers = new Headers(request.headers);
+  headers.delete("host");
+  headers.set("CF-Access-Client-Id", env.CF_ACCESS_CLIENT_ID);
+  headers.set("CF-Access-Client-Secret", env.CF_ACCESS_CLIENT_SECRET);
+  return fetch(target, { method: request.method, headers, body: request.body, redirect: "manual" })
+    .then((response) => {
+      if (response.status >= 300 && response.status < 400 && response.headers.has("location")) {
+        return new Response("Unexpected redirect from Plane", { status: 502 });
+      }
+      return response;
+    });
 }
 
 async function sha256(s: string) {
@@ -46,7 +88,11 @@ async function configFingerprint(env: Env) {
 export class PlaneMcpContainer extends Container<Env> {
   defaultPort = 8211; // plane-mcp-server listens on 8211
   sleepAfter = "10m";
-  enableInternet = true; // needs api.plane.so and Upstash
+  enableInternet = true; // Plane Cloud and Upstash need outbound connections.
+
+  static {
+    this.outboundByHost = { [new URL(CONTAINER_PLANE_ORIGIN).hostname]: fetchSelfHostedPlane };
+  }
 
   constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
     super(ctx, env);
@@ -65,6 +111,8 @@ export class PlaneMcpContainer extends Container<Env> {
       LOG_PAYLOADS: "false",
       LOG_USER_INFO: "false",
     };
+    // Plane's header-auth provider and API client both use the internal URL.
+    if (usesSelfHostedPlane(env)) vars.PLANE_INTERNAL_BASE_URL = CONTAINER_PLANE_ORIGIN;
     if (env.REDIS_URL) vars.REDIS_URL = env.REDIS_URL;
     this.envVars = vars;
   }
@@ -348,7 +396,10 @@ async function handleGeminiMcp(request: Request, env: Env): Promise<Response> {
     console.log(JSON.stringify({ event: "gemini_mcp_unauthorized", method: request.method, hadToken: Boolean(m) }));
     return Response.json({ error: "invalid_token" }, { status: 401, headers: { ...cors, "www-authenticate": wwwAuthenticate(env.PUBLIC_BASE_URL, m ? "invalid_token" : undefined) } });
   }
-  if (!env.PLANE_API_KEY || !env.PLANE_WORKSPACE_SLUG) {
+  const selfHosted = usesSelfHostedPlane(env);
+  const apiKey = selfHosted ? env.SELF_HOSTED_PLANE_API_KEY : env.PLANE_API_KEY;
+  const workspaceSlug = selfHosted ? env.SELF_HOSTED_PLANE_WORKSPACE_SLUG : env.PLANE_WORKSPACE_SLUG;
+  if (!apiKey || !workspaceSlug) {
     console.log(JSON.stringify({ event: "gemini_mcp_no_plane_key", method: request.method }));
     return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: "Plane API key is not configured on the server yet." } }, { status: 503, headers: cors });
   }
@@ -357,8 +408,8 @@ async function handleGeminiMcp(request: Request, env: Env): Promise<Response> {
   const target = new URL(request.url);
   target.pathname = "/http/api-key/mcp";
   const headers = new Headers(request.headers);
-  headers.set("authorization", `Bearer ${env.PLANE_API_KEY}`);
-  headers.set("x-workspace-slug", env.PLANE_WORKSPACE_SLUG);
+  headers.set("authorization", `Bearer ${apiKey}`);
+  headers.set("x-workspace-slug", workspaceSlug);
   const res = await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, redirect: "manual" }));
   console.log(JSON.stringify({ event: "gemini_mcp", method: request.method, status: res.status }));
   const out = new Response(res.body, res);
@@ -418,6 +469,9 @@ export default {
       const r = await getContainer(env.PLANE_MCP, "main").bridgeGet(txn, await sha256(nonce));
       return Response.json(r, { headers: { "cache-control": "no-store" } });
     }
+    // In self-hosted mode only the owner-approved Gemini route may reach Plane.
+    if (usesSelfHostedPlane(env)) return new Response("Not found", { status: 404 });
+
     // One shared instance: tokens live in Redis, so a single warm container is enough.
     const stub = getContainer(env.PLANE_MCP, "main");
     const fresh = await stub.ensureFresh();
