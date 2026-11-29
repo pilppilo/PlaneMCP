@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "plane-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-28",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "c9db64fab20aedb18205f6d1a90d1c70",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "vars": {
+    "PUBLIC_BASE_URL": "https://plane-mcp.cokernel.workers.dev",
+    "PLANE_BASE_URL": "https://api.plane.so",
+    "ALLOWED_REDIRECT_URIS": "https://oauth-redirect.googleusercontent.com/*,https://oauth-redirect-sandbox.googleusercontent.com/*,https://oauth-redirect-test.googleusercontent.com/*,https://gemini.google.com/*",
+    "CONFIG_REV": "4",
+    "OWNER_EMAILS": "owner@plane-mcp.local"
+  },
+  "containers": [
+    {
+      "class_name": "PlaneMcpContainer",
+      "image": "docker.io/makeplane/plane-mcp-server:v0.3.7",
+      "instance_type": "lite",
+      "max_instances": 2
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "PLANE_MCP", "class_name": "PlaneMcpContainer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PlaneMcpContainer"] }]
+}
