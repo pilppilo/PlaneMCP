@@ -10,9 +10,10 @@
   "observability": { "enabled": true },
   "vars": {
     "PUBLIC_BASE_URL": "https://plane-mcp.cokernel.workers.dev",
-    "PLANE_BASE_URL": "https://api.plane.so",
+    "PLANE_BASE_URL": "https://plane.nuttydev.space",
+    "SELF_HOSTED_PLANE_WORKSPACE_SLUG": "nuttydev",
     "ALLOWED_REDIRECT_URIS": "https://oauth-redirect.googleusercontent.com/*,https://oauth-redirect-sandbox.googleusercontent.com/*,https://oauth-redirect-test.googleusercontent.com/*,https://gemini.google.com/*",
-    "CONFIG_REV": "4",
+    "CONFIG_REV": "5",
     "OWNER_EMAILS": "owner@plane-mcp.local"
   },
   "containers": [
