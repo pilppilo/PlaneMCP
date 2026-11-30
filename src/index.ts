@@ -1,4 +1,5 @@
 import { Container, getContainer } from "@cloudflare/containers";
+import { forwardPlaneMcp } from "./plane-compat";
 import { accessTokenSubject, handleOAuthRequest, isOAuthPath, wwwAuthenticate, GEMINI_MCP_PATH, type OAuthConfig, type OAuthStore } from "./oauth";
 
 export { ContainerProxy } from "@cloudflare/containers";
@@ -410,7 +411,16 @@ async function handleGeminiMcp(request: Request, env: Env): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set("authorization", `Bearer ${apiKey}`);
   headers.set("x-workspace-slug", workspaceSlug);
-  const res = await stub.fetch(new Request(target.toString(), { method: request.method, headers, body: request.body, redirect: "manual" }));
+  const res = await forwardPlaneMcp(request, (body) => {
+    const outboundHeaders = new Headers(headers);
+    if (body) outboundHeaders.delete("content-length");
+    return stub.fetch(new Request(target.toString(), {
+      method: request.method,
+      headers: outboundHeaders,
+      body: body ? JSON.stringify(body) : request.body,
+      redirect: "manual",
+    }));
+  });
   console.log(JSON.stringify({ event: "gemini_mcp", method: request.method, status: res.status }));
   const out = new Response(res.body, res);
   for (const [k, v] of Object.entries(cors)) out.headers.set(k, v);
